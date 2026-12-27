@@ -1,0 +1,7 @@
+[build]
+  base = "hnsw-ivfpq-app"
+  command = "npm ci && npm run build"
+  publish = "hnsw-ivfpq-app/dist"
+
+[build.environment]
+  NODE_VERSION = "22"
