@@ -9,3 +9,6 @@ dist/
 *presentation*.py
 make_deck.py
 *Slides*
+
+# report folder (kept locally, not on GitHub)
+report/
