@@ -8,24 +8,25 @@
 @page cover { margin: 0; }
 body { font-family: "Times New Roman", Times, serif; font-size: 11pt; line-height: 1.3; color: #000; margin: 0; }
 p { margin: 0 0 4pt; orphans: 3; widows: 3; text-align: left; }
-h1 { font-size: 12.5pt; font-weight: bold; margin: 0 0 6pt; page-break-before: always; page-break-after: avoid; }
-h1.first { page-break-before: auto; }
+h1 { font-size: 12.5pt; font-weight: bold; margin: 12pt 0 4pt; page-break-after: avoid; }
+h1.first { margin-top: 0; }
 h2 { font-size: 11pt; font-weight: bold; margin: 7pt 0 2pt; page-break-after: avoid; }
 figure { margin: 4pt 0 6pt; page-break-inside: avoid; }
-figure img { display: block; width: 100%; height: auto; }
+figure img { display: block; width: 100%; height: auto; max-height: 150mm; object-fit: contain; }
 figure.w75 img { width: 75%; }
 figure.w60 img { width: 60%; }
 figure.w85 img { width: 85%; }
 figure.center img { margin: 0 auto; }
-figcaption { font-style: italic; font-size: 9pt; margin-top: 2pt; line-height: 1.25; }
+figcaption { font-size: 9pt; margin-top: 2pt; line-height: 1.25; }
 table { border-collapse: collapse; width: 100%; margin: 3pt 0 8pt; font-size: 9.5pt; page-break-inside: avoid; }
 table.narrow { width: 80%; }
-caption { caption-side: top; text-align: left; font-size: 9pt; font-style: italic; padding-bottom: 2pt; }
+caption { caption-side: top; text-align: left; font-size: 9.5pt; font-weight: bold; padding-bottom: 2pt; }
 th, td { padding: 1.5pt 8pt 1.5pt 0; text-align: left; vertical-align: top; }
-th { border-bottom: 0.6pt solid #000; font-weight: bold; }
-tr:last-child td { border-bottom: 0.6pt solid #000; }
+th { font-weight: bold; }
 td.n, th.n { text-align: right; }
-code { font-family: "Courier New", monospace; font-size: 9.5pt; }
+ul { margin: 2pt 0 6pt 16pt; padding: 0; }
+li { margin: 0 0 2pt; }
+code { font-family: "Times New Roman", Times, serif; font-size: inherit; }
 .cover { page: cover; height: 297mm; width: 210mm; padding: 0 22mm; box-sizing: border-box; position: relative; page-break-after: always; }
 .cover .top { position: absolute; top: 90mm; left: 22mm; right: 22mm; }
 .cover h1 { font-size: 20pt; margin: 0 0 8pt; }
@@ -394,7 +395,20 @@ code { font-family: "Courier New", monospace; font-size: 9.5pt; }
 <h1>11 Limitations</h1>
 <p>The tests use one dataset, one embedding model and at most 900 pictures. The growth rates come from three sizes. Timings are below a millisecond and change between runs. Recall measures agreement with the exact answer, not usefulness to the user. The conclusions apply to these settings.</p>
 
-<h1>12 Conclusion</h1>
+<h1>12 Next steps</h1>
+<p>These are the changes that would be most useful, roughly in order.</p>
+<ul>
+<li>Re-rank the IVF-PQ candidates on the full vectors, and measure how much recall this recovers and at what cost.</li>
+<li>Test larger databases, for example 5,000 pictures, to check the growth rates on more than three sizes.</li>
+<li>Time the searches in Node with many repeats and report medians, because the browser timer is coarse.</li>
+<li>Find out why the browser and the script give different results for the truck query.</li>
+<li>Count the lookup table in the operation counts, so both methods are measured the same way.</li>
+<li>Apply the neighbour-selection rule in HNSW and measure its effect on recall.</li>
+<li>Test adding pictures to IVF-PQ without a full rebuild, and compare the cost with HNSW insertion.</li>
+<li>Repeat the test on another dataset or embedding model, to see whether the class results hold.</li>
+</ul>
+
+<h1>13 Conclusion</h1>
 <p>HNSW gives close to exact answers, at about nine times the memory and a faster build. IVF-PQ is the fastest per query and the smallest, but it finds about 57 per cent of the exact answers. Both return mostly pictures of the right class.</p>
 
 </body>
