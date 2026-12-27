@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Overview · HNSW vs IVF-PQ</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<main>
+  <h1>Overview: how accurate and how fast?</h1>
+  <p class="lead">Three ways to find the pictures that look most like a query picture. Every number on this page is measured live in your browser by the real code.</p>
+
+  <div class="panel">
+    <div class="row">
+      <label class="small">Collection size&nbsp;
+        <select id="N">
+          <option value="1000">1,000 pictures</option>
+          <option value="2000" selected>2,000 pictures</option>
+          <option value="4000">4,000 pictures</option>
+        </select>
+      </label>
+      <span id="st" class="status">Starting…</span>
+    </div>
+  </div>
+
+  <div class="grid2">
+    <div class="panel">
+      <h2>Accuracy vs speed</h2>
+      <p class="small">Higher is more correct. Further left is faster. Each dot is one setting: how much work the search is allowed to do.</p>
+      <div id="c1"></div>
+      <div id="lg1"></div>
+    </div>
+    <div class="panel">
+      <h2>Memory each method keeps</h2>
+      <p class="small">Space the index needs. Shorter bar = less space.</p>
+      <div id="c2"></div>
+      <h2 style="margin-top:24px">Build time</h2>
+      <p class="small">Time spent preparing the index before the first search.</p>
+      <div id="c3"></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>Results at the default settings</h2>
+    <p class="small">Defaults: HNSW looks at 64 candidates; IVF-PQ opens 8 boxes. "Correct" means the answer matches the exact top-10 list.</p>
+    <div id="tbl"></div>
+  </div>
+
+  <div class="panel">
+    <h2>What this tells you</h2>
+    <div class="grid3" id="take"></div>
+  </div>
+</main>
+<div id="tip" hidden></div>
+<script src="js/engine.js"></script>
+<script src="js/common.js"></script>
+<script>
+setupPage('index.html');
+
+const CFG = { efs: [8, 16, 32, 64, 128], probes: [1, 2, 4, 8, 16, 32], defEf: 64, defProbe: 8, Q: 100 };
+const tick = () => new Promise(r => setTimeout(r, 0));
+const bars = items => {
+  const mx = Math.max(...items.map(x => x[2]), 1);
+  return items.map(([n, k, v, t]) => `<div class="barrow"><span>${n}</span><div class="bar"><i class="f-${k}" style="width:${(v / mx * 100).toFixed(1)}%"></i></div><b>${t}</b></div>`).join('');
+};
+
+$('N').addEventListener('change', run);
+run();
+
+async function run() {
+  const N = +$('N').value, st = $('st');
+  st.textContent = 'Making ' + N.toLocaleString() + ' pictures…'; await tick();
+  const ds = makeDemo(N, 11);
+  const nlist = Math.max(8, Math.min(256, Math.round(Math.sqrt(N))));
+  st.textContent = 'Building the HNSW graph…'; await tick();
+  const H = new HNSW(ds, 8, 24), hb = H.build();
+  st.textContent = 'Building the IVF-PQ boxes and codes…'; await tick();
+  const I = new IVFPQ(ds, nlist), ib = I.build();
+  st.textContent = 'Measuring searches…'; await tick();
+
+  const Qs = makeQueries(ds, CFG.Q, 5);
+  const truth = Qs.map(q => bruteTopK(ds, q, 10));
+  const measure = (f, dcf) => {
+    const t = performance.now(), outs = []; let dc = 0;
+    for (const q of Qs) { outs.push(f(q)); dc += dcf(); }
+    return {
+      ms: (performance.now() - t) / Qs.length,
+      rec: outs.reduce((s, r, i) => s + recallAt(truth[i], r), 0) / Qs.length,
+      dc: dc / Qs.length
+    };
+  };
+  const B = measure(q => bruteTopK(ds, q, 10), () => ds.N);
+  const hp = CFG.efs.map(ef => ({ ef, ...measure(q => H.search(q, 10, ef), () => H.dcount) }));
+  const ip = CFG.probes.map(p => ({ p, ...measure(q => I.search(q, 10, p), () => I.dcount) }));
+  const hd = hp.find(x => x.ef === CFG.defEf), idf = ip.find(x => x.p === CFG.defProbe);
+  const mem = { brute: ds.F.byteLength, hnsw: H.bytes(), ivf: I.bytes() };
+
+  $('c1').innerHTML = plotXY({
+    label: 'accuracy versus speed', xlabel: 'time per search (log scale)', ylabel: 'correct answers',
+    xlog: true, xfmt: fmtMs, yfmt: v => Math.round(v * 100) + '%', ydom: [0, 1.04], yticks: [0, 0.25, 0.5, 0.75, 1], h: 420,
+    series: [
+      { name: 'HNSW', k: 'h', line: true, end: true, pts: hp.map(x => ({ x: x.ms, y: x.rec, current: x.ef === CFG.defEf, tip: `HNSW, ${x.ef} candidates: ${fmtMs(x.ms)} per search, ${pct(x.rec)} correct` })) },
+      { name: 'IVF-PQ', k: 'i', line: true, end: true, pts: ip.map(x => ({ x: x.ms, y: x.rec, current: x.p === CFG.defProbe, tip: `IVF-PQ, ${x.p} boxes opened: ${fmtMs(x.ms)} per search, ${pct(x.rec)} correct` })) },
+      { name: 'exact', k: 'b', line: false, end: true, pts: [{ x: B.ms, y: B.rec, tip: `Exact: ${fmtMs(B.ms)} per search, always 100% correct` }] }
+    ]
+  }) + legend([{ name: 'HNSW', k: 'h' }, { name: 'IVF-PQ', k: 'i' }, { name: 'exact search', k: 'b' }]);
+
+  $('c2').innerHTML = bars([
+    ['exact search', 'b', mem.brute, fmtB(mem.brute)],
+    ['HNSW', 'h', mem.hnsw, fmtB(mem.hnsw)],
+    ['IVF-PQ', 'i', mem.ivf, fmtB(mem.ivf)]
+  ]);
+  $('c3').innerHTML = bars([
+    ['exact search', 'b', 0, 'none'],
+    ['HNSW', 'h', hb, fmtMs(hb)],
+    ['IVF-PQ', 'i', ib, fmtMs(ib)]
+  ]);
+
+  $('tbl').innerHTML = `<table class="t">
+    <tr><th>Method</th><th>Setting</th><th>Correct</th><th>Time per search</th><th>Pictures checked</th><th>Memory</th><th>Build time</th></tr>
+    <tr><td>Exact search</td><td>all pictures</td><td>100%</td><td>${fmtMs(B.ms)}</td><td>${fmtN(B.dc)}</td><td>${fmtB(mem.brute)}</td><td>none</td></tr>
+    <tr><td>HNSW</td><td>64 candidates</td><td>${pct(hd.rec)}</td><td>${fmtMs(hd.ms)}</td><td>${fmtN(hd.dc)}</td><td>${fmtB(mem.hnsw)}</td><td>${fmtMs(hb)}</td></tr>
+    <tr><td>IVF-PQ</td><td>8 boxes opened</td><td>${pct(idf.rec)}</td><td>${fmtMs(idf.ms)}</td><td>${fmtN(idf.dc)}</td><td>${fmtB(mem.ivf)}</td><td>${fmtMs(ib)}</td></tr>
+  </table>`;
+
+  $('take').innerHTML = `
+    <div class="card"><h3>Exact search</h3><p>Always 100% correct. It checks all ${fmtN(N)} pictures every time, so it gets slower as the collection grows.</p></div>
+    <div class="card h"><h3>HNSW</h3><p>${pct(hd.rec)} correct at ${fmtMs(hd.ms)} per search, ${fmtRatio(B.ms / hd.ms)} faster than exact. It still keeps the full pictures plus links, so its memory is close to exact search.</p></div>
+    <div class="card i"><h3>IVF-PQ</h3><p>${pct(idf.rec)} correct at ${fmtMs(idf.ms)} per search. It keeps tiny codes: ${fmtB(mem.ivf)} against ${fmtB(mem.brute)}, which is ${fmtRatio(mem.brute / mem.ivf)} smaller. The codes are approximate, so it misses more often.</p></div>`;
+
+  st.textContent = `Done: ${N.toLocaleString()} pictures, measured just now. Numbers change a little on each run and computer.`;
+}
+</script>
+</body>
+</html>
