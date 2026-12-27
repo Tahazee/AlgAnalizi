@@ -1,0 +1,13 @@
+:root {
+  --bg: #FFFFFF;
+  --panel: #FFFFFF;
+  --line: #E3E3E3;
+  --text: #111111;
+  --muted: #6B6B6B;
+  --hnsw: #1F77B4;        /* HNSW: blue */
+  --ivf: #E8772E;         /* IVF-PQ: orange */
+  color-scheme: light;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); }
+body { font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
