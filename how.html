@@ -1,0 +1,165 @@
+﻿<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>How it works · HNSW vs IVF-PQ</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<main>
+  <h1>How each method searches</h1>
+  <p class="lead">A flat 2-D map stands in for pictures: each dot is one picture, and dots that are close look alike. The black dot is the picture we want. Press Play to watch each method find it. The animation runs by steps, not by real time.</p>
+
+  <div class="panel row">
+    <button id="play">Play</button>
+    <button class="ghost" id="next">Next step</button>
+    <button class="ghost" id="newq">New search</button>
+    <span class="status" id="st"></span>
+  </div>
+
+  <div class="grid2">
+    <div class="panel">
+      <h2>HNSW: walk along neighbour links</h2>
+      <p class="small">Start at a random dot. Hop to whichever neighbour is closer to the black dot. Stop when no neighbour is closer.</p>
+      <svg id="hs" class="demo" viewBox="0 0 480 480" role="img" aria-label="HNSW walk animation"></svg>
+      <p class="say" id="hsay"></p>
+    </div>
+    <div class="panel">
+      <h2>IVF-PQ: open the nearest boxes</h2>
+      <p class="small">Pictures are sorted into boxes, each with a grey centre. Only the nearest few boxes are opened, and only their pictures are checked.</p>
+      <svg id="is" class="demo" viewBox="0 0 480 480" role="img" aria-label="IVF-PQ box animation"></svg>
+      <p class="say" id="isay"></p>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>What the difference means</h2>
+    <div class="grid3">
+      <div class="card h"><h3>Speed</h3><p>HNSW jumps along links, so it skips most pictures. IVF-PQ skips every box that was not opened.</p></div>
+      <div class="card i"><h3>Memory</h3><p>HNSW keeps each full picture plus its links. IVF-PQ keeps only a tiny code per picture, so it needs much less space.</p></div>
+      <div class="card"><h3>Mistakes</h3><p>Both can miss. HNSW misses when the walk stops one hop short. IVF-PQ misses when the best picture sits in a box that was not opened.</p></div>
+    </div>
+  </div>
+</main>
+<div id="tip" hidden></div>
+<script src="js/engine.js"></script>
+<script src="js/common.js"></script>
+<script>
+setupPage('how.html');
+
+const X = x => (24 + x * 432).toFixed(1);
+const Yc = y => (24 + y * 432).toFixed(1);
+const pt = i => [X(TOY.pts[i][0]), Yc(TOY.pts[i][1])];
+const EDGES = (() => {
+  let s = '';
+  TOY.nb.forEach((ns, i) => ns.forEach(j => {
+    if (i < j) {
+      const a = pt(i), b = pt(j);
+      s += `<line class="edge" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}"/>`;
+    }
+  }));
+  return s;
+})();
+const DOTS_PLAIN = TOY.pts.map((_, i) => { const [x, y] = pt(i); return `<circle class="dot" cx="${x}" cy="${y}" r="4.5"/>`; }).join('');
+
+let Q = null, step = 0, timer = null;
+const hops = () => Q.path.length - 1;
+const maxStep = () => Math.max(hops(), 3);
+
+function newQuery() {
+  Q = toyQuery((Math.random() * 1e9) | 0);
+  const d2 = (p, c) => (p[0] - c[0]) ** 2 + (p[1] - c[1]) ** 2;
+  Q.boxes = TOY.cent.map((c, k) => [d2(Q.q, c), k]).sort((a, b) => a[0] - b[0]).slice(0, 2).map(x => x[1]);
+  Q.scanned = TOY.pts.filter((_, i) => Q.boxes.includes(TOY.assign[i])).length;
+  Q.found = -1;
+  let bd = Infinity;
+  TOY.pts.forEach((p, i) => {
+    if (Q.boxes.includes(TOY.assign[i])) { const d = d2(p, Q.q); if (d < bd) { bd = d; Q.found = i; } }
+  });
+  Q.trueInBox = Q.boxes.includes(TOY.assign[Q.tnn]);
+  step = 0;
+  stop();
+  render();
+}
+
+function drawH(s) {
+  const P = Q.path, cur = Math.min(s, P.length - 1);
+  const trail = P.slice(0, cur + 1).map(pt).map(p => p.join(',')).join(' ');
+  const [qx, qy] = [X(Q.q[0]), Yc(Q.q[1])];
+  let out = EDGES + DOTS_PLAIN;
+  if (cur > 0) out += `<polyline class="trail" points="${trail}"/>`;
+  if (s >= hops()) out += `<circle class="target" cx="${pt(Q.tnn)[0]}" cy="${pt(Q.tnn)[1]}" r="16"/>`;
+  const [wx, wy] = pt(P[cur]);
+  out += `<circle class="walker" cx="${wx}" cy="${wy}" r="10"/>`;
+  out += `<circle class="star" cx="${qx}" cy="${qy}" r="9"/>`;
+  return out;
+}
+function sayH(s) {
+  const h = hops();
+  if (s >= h) return `Stop. No neighbour is closer, so the walk ends after ${h} hop${h === 1 ? '' : 's'}. ` +
+    (Q.end === Q.tnn ? 'It reached the closest picture.' : 'The true closest picture is the dark ring. The walk stopped one short of it.');
+  if (s === 0) return 'Start at a random picture (the blue dot). The black dot is the picture we are looking for.';
+  return `Hop ${s}: look at this picture's neighbours and move to the one closest to the black dot.`;
+}
+
+function drawI(p) {
+  const open = p >= 1 ? Q.boxes : [];
+  const [qx, qy] = [X(Q.q[0]), Yc(Q.q[1])];
+  let out = TOY.pts.map((_, i) => {
+    const hit = p >= 2 && open.includes(TOY.assign[i]);
+    const [x, y] = pt(i);
+    return `<circle class="dot${hit ? ' on-i' : ''}" cx="${x}" cy="${y}" r="${hit ? 5.5 : 4.5}"/>`;
+  }).join('');
+  out += TOY.cent.map((c, k) => {
+    const cx = X(c[0]), cy = Yc(c[1]);
+    let s = `<circle class="cent" cx="${cx}" cy="${cy}" r="7"/>`;
+    if (open.includes(k)) s += `<circle class="cent-on" cx="${cx}" cy="${cy}" r="20"/>`;
+    return s;
+  }).join('');
+  if (p >= 3) {
+    if (Q.found >= 0) { const [x, y] = pt(Q.found); out += `<circle class="ring f-i" cx="${x}" cy="${y}" r="12"/>`; }
+    if (Q.found !== Q.tnn) out += `<circle class="target" cx="${pt(Q.tnn)[0]}" cy="${pt(Q.tnn)[1]}" r="16"/>`;
+  }
+  out += `<circle class="star" cx="${qx}" cy="${qy}" r="9"/>`;
+  return out;
+}
+function sayI(p) {
+  if (p === 0) return 'The grey dots are box centres. Find the 2 centres nearest to the black dot.';
+  if (p === 1) return 'Open those 2 boxes (orange rings). Pictures outside them are never looked at.';
+  if (p === 2) return `Check every picture inside the opened boxes (orange dots): ${Q.scanned} pictures instead of ${TOY.pts.length}.`;
+  return `Best picture found: the orange ring. ${Q.trueInBox
+    ? 'The true closest picture is inside an opened box, so this answer is right.'
+    : 'The true closest picture (dark ring) sits in a box that was not opened, so this search misses it.'}`;
+}
+
+function render() {
+  const s = Math.min(step, hops()), p = Math.min(step, 3);
+  $('hs').innerHTML = drawH(s);
+  $('is').innerHTML = drawI(p);
+  $('hsay').textContent = sayH(s);
+  $('isay').textContent = sayI(p);
+  $('st').textContent = `Step ${Math.min(step, maxStep())} of ${maxStep()}`;
+}
+
+function stop() { clearInterval(timer); timer = null; $('play').textContent = 'Play'; }
+$('play').addEventListener('click', () => {
+  if (timer) { stop(); return; }
+  if (step >= maxStep()) { step = 0; render(); }
+  $('play').textContent = 'Pause';
+  timer = setInterval(() => {
+    if (step >= maxStep()) { stop(); return; }
+    step++; render();
+  }, 1100);
+});
+$('next').addEventListener('click', () => {
+  stop();
+  if (step < maxStep()) step++;
+  render();
+});
+$('newq').addEventListener('click', newQuery);
+
+newQuery();
+</script>
+</body>
+</html>
