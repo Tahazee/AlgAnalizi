@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Live race · HNSW vs IVF-PQ</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<main>
+  <h1>Live race: real pictures, real timings</h1>
+  <p class="lead">Put pictures in, pick a picture to search for, and watch the three methods run. Times come from a stopwatch in your browser. Memory is counted from the data actually stored.</p>
+
+  <!-- 1. collection -->
+  <div class="panel">
+    <h2>1. Pictures to search</h2>
+    <p class="small">Use the built-in demo pictures, or choose your own. Your pictures are cut into many small random crops, so the collection can be bigger than the number of files.</p>
+    <div class="row" style="margin-top:12px">
+      <select id="src">
+        <option value="demo">Built-in demo pictures</option>
+        <option value="up">My pictures</option>
+      </select>
+      <input type="file" id="files" accept="image/*" multiple>
+      <select id="N">
+        <option value="1000">1,000 pictures</option>
+        <option value="2000" selected>2,000 pictures</option>
+        <option value="4000">4,000 pictures</option>
+        <option value="8000">8,000 pictures</option>
+      </select>
+      <button id="bBuild">Build the three searches</button>
+    </div>
+    <p id="st1" class="status"></p>
+    <div class="results" id="built"></div>
+    <h3 style="margin-top:18px">Memory in use (real bytes)</h3>
+    <div id="mem"></div>
+  </div>
+
+  <!-- 2. one search -->
+  <div class="panel">
+    <h2>2. Search one picture</h2>
+    <p class="small">Pick a picture from your computer, or use a random one from the collection. Each method searches and shows the 10 pictures it found. A picture is "correct" if it is in the exact top 10.</p>
+    <div class="row" style="margin-top:12px">
+      <input type="file" id="qfile" accept="image/*">
+      <button class="ghost" id="bRand" disabled>Use a random picture</button>
+      <button id="bSearch" disabled>Search</button>
+    </div>
+    <div class="row" id="qrow" style="margin-top:14px"></div>
+    <div class="results" id="res"></div>
+  </div>
+
+  <!-- 3. live race -->
+  <div class="panel">
+    <h2>3. Live race</h2>
+    <p class="small">300 random searches run one after another. The bars show the average time each method needs per search.</p>
+    <div class="row" style="margin-top:12px">
+      <button id="bRace" disabled>Start the race</button>
+      <span id="st3" class="status"></span>
+    </div>
+    <div id="raceBars" style="margin-top:14px"></div>
+  </div>
+
+  <!-- 4. size test -->
+  <div class="panel">
+    <h2>4. How does speed change as the collection grows?</h2>
+    <p class="small">Builds each method for 1,000, 2,000, 4,000 and 8,000 pictures, then times 30 searches at each size. A flat line means the method barely slows down. A line as steep as the grey "grows in step with size" line means it slows just as fast as the collection grows.</p>
+    <div class="row" style="margin-top:12px">
+      <button id="bCx">Run the size test</button>
+      <span id="st4" class="status">About 10–20 seconds.</span>
+    </div>
+    <div class="grid2" style="margin-top:12px">
+      <div><h3>Search time</h3><div id="cxT"></div></div>
+      <div><h3>Memory</h3><div id="cxM"></div></div>
+    </div>
+    <div class="grid3 cx" id="cxS" style="margin-top:16px"></div>
+  </div>
+</main>
+<div id="tip" hidden></div>
+<script src="js/engine.js"></script>
+<script src="js/common.js"></script>
+<script>
+setupPage('live.html');
+
+const EF = 64, NP = 8, RACE = 300;
+const S = { ds: null, H: null, I: null, imgs: null, times: null };
+let QUERY = null, BUSY = false;
+const tick = () => new Promise(r => setTimeout(r, 0));
+const nlistFor = N => Math.max(8, Math.min(256, Math.round(Math.sqrt(N))));
+const NAMES = { b: 'Exact search', h: 'HNSW', i: 'IVF-PQ' };
+
+function refreshButtons() {
+  $('bBuild').disabled = BUSY;
+  $('bCx').disabled = BUSY;
+  $('bRand').disabled = BUSY || !S.ds;
+  $('bSearch').disabled = BUSY || !S.H || !QUERY;
+  $('bRace').disabled = BUSY || !S.H;
+}
+function setBusy(on) { BUSY = on; refreshButtons(); }
+
+async function loadImgs(files) {
+  return Promise.all([...files].slice(0, 50).map(f => new Promise((res, rej) => {
+    const im = new Image();
+    im.onload = () => res(im);
+    im.onerror = () => rej(new Error('Could not read ' + f.name));
+    im.src = URL.createObjectURL(f);
+  })));
+}
+function sourceFor(N, seed, imgs) { return imgs && imgs.length ? makeFromImages(imgs, N, seed) : makeDemo(N, seed); }
+function bars(items) {
+  const mx = Math.max(...items.map(x => x[2]), 1);
+  return items.map(([n, k, v, t]) => `<div class="barrow"><span>${n}</span><div class="bar"><i class="f-${k}" style="width:${(v / mx * 100).toFixed(1)}%"></i></div><b>${t}</b></div>`).join('');
+}
+
+/* ---------- 1. collection */
+$('files').addEventListener('change', async e => {
+  try {
+    S.imgs = await loadImgs(e.target.files);
+    $('src').value = 'up';
+    $('st1').textContent = `${S.imgs.length} picture(s) loaded. Press "Build the three searches".`;
+  } catch (err) { $('st1').textContent = err.message; }
+});
+
+$('bBuild').addEventListener('click', async () => {
+  const st = $('st1'), N = +$('N').value;
+  let imgs = null;
+  if ($('src').value === 'up') {
+    if (!S.imgs) { st.textContent = 'Choose one or more pictures first.'; return; }
+    imgs = S.imgs;
+  }
+  setBusy(true);
+  st.textContent = 'Making ' + N.toLocaleString() + ' pictures…'; await tick();
+  S.ds = sourceFor(N, 11, imgs);
+  st.textContent = 'Building HNSW (graph of links)…'; await tick();
+  S.H = new HNSW(S.ds, 8, 24);
+  const hb = S.H.build();
+  st.textContent = 'Building IVF-PQ (boxes and codes)…'; await tick();
+  S.I = new IVFPQ(S.ds, nlistFor(N));
+  const ib = S.I.build();
+  S.times = { h: hb, i: ib };
+  S.mem = { b: S.ds.F.byteLength, h: S.H.bytes(), i: S.I.bytes() };
+  showBuilt();
+  st.textContent = `Ready: ${N.toLocaleString()} pictures from ${S.ds.name}.`;
+  setBusy(false);
+});
+
+function showBuilt() {
+  const m = S.mem, t = S.times;
+  $('built').innerHTML = `
+    <div class="card"><h3>Exact search</h3><p class="small">Checks every picture each time. Always right.</p>
+      <div class="kpi"><div><b>${fmtB(m.b)}</b><span>memory</span></div><div><b>none</b><span>build time</span></div><div><b>${fmtN(S.ds.N)}</b><span>checks per search</span></div></div></div>
+    <div class="card h"><h3>HNSW</h3><p class="small">Builds a web of neighbour links and walks it toward the answer.</p>
+      <div class="kpi"><div><b>${fmtB(m.h)}</b><span>memory</span></div><div><b>${fmtMs(t.h)}</b><span>build time</span></div><div><b>${EF}</b><span>candidates per search</span></div></div></div>
+    <div class="card i"><h3>IVF-PQ</h3><p class="small">Sorts pictures into boxes and keeps only tiny codes.</p>
+      <div class="kpi"><div><b>${fmtB(m.i)}</b><span>memory</span></div><div><b>${fmtMs(t.i)}</b><span>build time</span></div><div><b>${NP} of ${S.I.nlist}</b><span>boxes opened</span></div></div></div>`;
+  $('mem').innerHTML = bars([
+    ['Exact search', 'b', m.b, fmtB(m.b)],
+    ['HNSW', 'h', m.h, fmtB(m.h)],
+    ['IVF-PQ', 'i', m.i, fmtB(m.i)]
+  ]);
+}
+
+/* ---------- 2. one search */
+function showQuery() {
+  const row = $('qrow');
+  row.innerHTML = '';
+  row.appendChild(thumbCanvas(QUERY.raw, 0, 140));
+  const p = document.createElement('p');
+  p.className = 'small';
+  p.style.maxWidth = '520px';
+  p.textContent = 'This is the picture we search for, shown at 8 × 8 pixels. Each picture is reduced to 192 numbers (red, green and blue for each pixel), and the search compares those numbers.';
+  row.appendChild(p);
+}
+$('qfile').addEventListener('change', async e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  try {
+    const [im] = await loadImgs([f]);
+    QUERY = queryFromImage(im);
+    showQuery(); refreshButtons();
+  } catch (err) { $('qrow').textContent = err.message; }
+});
+$('bRand').addEventListener('click', () => {
+  if (!S.ds) return;
+  const R = Math.random, i = Math.floor(R() * S.ds.N), q = new Float32Array(DIM);
+  let s = 0;
+  for (let k = 0; k < DIM; k++) { const v = S.ds.F[i * DIM + k] + (R() - 0.5) * 0.25; q[k] = v; s += v * v; }
+  const inv = 1 / Math.sqrt(s);
+  for (let k = 0; k < DIM; k++) q[k] *= inv;
+  QUERY = { q, raw: S.ds.raw.slice(i * DIM, (i + 1) * DIM) };
+  showQuery(); refreshButtons();
+});
+
+function resultCard(cls, name, r, dc, ids, truth) {
+  const rec = recallAt(truth, ids);
+  const card = document.createElement('div');
+  card.className = 'card ' + cls;
+  card.innerHTML = `<h3>${name}</h3>
+    <div class="kpi"><div><b>${fmtMs(r.ms)}</b><span>time</span></div><div><b>${fmtN(dc)}</b><span>pictures checked</span></div><div><b>${Math.round(rec * 10)} / 10</b><span>match exact</span></div></div>
+    <div class="thumbs"></div>`;
+  const g = card.querySelector('.thumbs');
+  ids.forEach(id => {
+    const c = document.createElement('div');
+    c.className = 'tcell';
+    const im = thumbCanvas(S.ds.raw, id * DIM, 64);
+    if (!truth.includes(id)) im.style.opacity = '0.35';
+    c.appendChild(im);
+    const cap = document.createElement('div');
+    cap.textContent = truth.includes(id) ? 'match' : 'not in exact';
+    c.appendChild(cap);
+    g.appendChild(c);
+  });
+  return card;
+}
+$('bSearch').addEventListener('click', () => {
+  if (!QUERY || !S.H) return;
+  const ds = S.ds, q = QUERY.q;
+  const B = timeIt(() => bruteTopK(ds, q, 10));
+  const Hr = timeIt(() => S.H.search(q, 10, EF)), hdc = S.H.dcount;
+  const Ir = timeIt(() => S.I.search(q, 10, NP)), idc = S.I.dcount;
+  const res = $('res');
+  res.innerHTML = '';
+  res.appendChild(resultCard('', 'Exact search', B, ds.N, B.r, B.r));
+  res.appendChild(resultCard('h', 'HNSW', Hr, hdc, Hr.r, B.r));
+  res.appendChild(resultCard('i', 'IVF-PQ', Ir, idc, Ir.r, B.r));
+});
+
+/* ---------- 3. live race */
+function renderRace(acc, n) {
+  const avg = k => acc[k].t / n;
+  const mx = Math.max(avg('b'), avg('h'), avg('i'));
+  $('raceBars').innerHTML = ['b', 'h', 'i'].map(k => `<div class="barrow"><span>${NAMES[k]}</span><div class="bar"><i class="f-${k}" style="width:${(avg(k) / mx * 100).toFixed(1)}%"></i></div><b>${fmtMs(avg(k))}</b></div>`).join('')
+    + `<p class="status">${n} of ${RACE} searches done. HNSW takes ${pct(avg('h') / avg('b'))} of the exact time, IVF-PQ takes ${pct(avg('i') / avg('b'))}. Correct: HNSW ${pct(acc.h.ok / n)}, IVF-PQ ${pct(acc.i.ok / n)}.</p>`;
+  $('st3').textContent = n < RACE ? 'Racing…' : 'Finished.';
+}
+$('bRace').addEventListener('click', async () => {
+  if (!S.ds) return;
+  setBusy(true);
+  const ds = S.ds, H = S.H, I = S.I, Qs = makeQueries(ds, RACE, (Math.random() * 65536) | 0);
+  const acc = { b: { t: 0, ok: 0 }, h: { t: 0, ok: 0 }, i: { t: 0, ok: 0 } };
+  for (let k = 0; k < Qs.length; k++) {
+    const q = Qs[k];
+    const b = timeIt(() => bruteTopK(ds, q, 10));
+    const h = timeIt(() => H.search(q, 10, EF));
+    const i = timeIt(() => I.search(q, 10, NP));
+    acc.b.t += b.ms; acc.b.ok += 1;
+    acc.h.t += h.ms; acc.h.ok += recallAt(b.r, h.r);
+    acc.i.t += i.ms; acc.i.ok += recallAt(b.r, i.r);
+    if ((k + 1) % 10 === 0 || k + 1 === Qs.length) { renderRace(acc, k + 1); await tick(); }
+  }
+  setBusy(false);
+});
+
+/* ---------- 4. size test */
+function drawCx(rows) {
+  const ser = (k, field, tipOf) => rows.map(r => ({ x: r.N, y: r[field], tip: tipOf(r) }));
+  const lin = rows.map(r => ({ x: r.N, y: rows[0].b * r.N / rows[0].N }));
+  const logr = rows.map(r => ({ x: r.N, y: rows[0].b * Math.log(r.N) / Math.log(rows[0].N) }));
+  const xs = rows.map(r => r.N);
+  $('cxT').innerHTML = plotXY({
+    label: 'search time versus collection size', xlabel: 'pictures in the collection (log scale)', ylabel: 'time per search (log scale)',
+    xlog: true, ylog: true, xfmt: fmtN, yfmt: fmtMs, xticks: xs, h: 380,
+    series: [
+      { name: 'exact', k: 'b', line: true, end: true, pts: ser('b', 'b', r => `${fmtN(r.N)} pictures, exact: ${fmtMs(r.b)}`) },
+      { name: 'HNSW', k: 'h', line: true, end: true, pts: ser('h', 'h', r => `${fmtN(r.N)} pictures, HNSW: ${fmtMs(r.h)}`) },
+      { name: 'IVF-PQ', k: 'i', line: true, end: true, pts: ser('i', 'i', r => `${fmtN(r.N)} pictures, IVF-PQ: ${fmtMs(r.i)}`) }
+    ],
+    refs: [{ name: 'grows in step with size', pts: lin }, { name: 'grows like log N', pts: logr }]
+  }) + legend([{ name: 'exact', k: 'b' }, { name: 'HNSW', k: 'h' }, { name: 'IVF-PQ', k: 'i' }]);
+
+  $('cxM').innerHTML = plotXY({
+    label: 'memory versus collection size', xlabel: 'pictures in the collection (log scale)', ylabel: 'memory (log scale)',
+    xlog: true, ylog: true, xfmt: fmtN, yfmt: fmtB, xticks: xs, h: 380,
+    series: [
+      { name: 'exact', k: 'b', line: true, end: true, pts: ser('b', 'mb', r => `${fmtN(r.N)} pictures, exact: ${fmtB(r.mb)}`) },
+      { name: 'HNSW', k: 'h', line: true, end: true, pts: ser('h', 'mh', r => `${fmtN(r.N)} pictures, HNSW: ${fmtB(r.mh)}`) },
+      { name: 'IVF-PQ', k: 'i', line: true, end: true, pts: ser('i', 'mi', r => `${fmtN(r.N)} pictures, IVF-PQ: ${fmtB(r.mi)}`) }
+    ]
+  }) + legend([{ name: 'exact', k: 'b' }, { name: 'HNSW', k: 'h' }, { name: 'IVF-PQ', k: 'i' }]);
+
+  const sl = k => slope(rows.map(r => ({ x: r.N, y: r[k] })));
+  const card = (k, name, s) => `<div class="card ${k}"><div class="who ${k}">${name}</div><div class="big-o">N<sup>${s.toFixed(2)}</sup></div><div class="what">${s < 0.3 ? 'Barely slows down as the collection grows.' : s < 0.7 ? 'Slows down, but much less than the collection grows.' : 'Slows down about as fast as the collection grows.'}</div></div>`;
+  $('cxS').innerHTML = card('b', 'Exact search', sl('b')) + card('h', 'HNSW', sl('h')) + card('i', 'IVF-PQ', sl('i'))
+    + '<p class="small" style="grid-column:1/-1">The small number is the growth rate of search time. 0 = no growth, 1 = grows in step with the collection, 0.5 = grows with its square root.</p>';
+}
+
+$('bCx').addEventListener('click', async () => {
+  setBusy(true);
+  const sizes = [1000, 2000, 4000, 8000], imgs = $('src').value === 'up' && S.imgs ? S.imgs : null, rows = [];
+  for (const N of sizes) {
+    $('st4').textContent = `${N.toLocaleString()} pictures: making…`; await tick();
+    const ds = sourceFor(N, 21, imgs);
+    const H = new HNSW(ds, 8, 24); H.build();
+    $('st4').textContent = `${N.toLocaleString()} pictures: building IVF-PQ…`; await tick();
+    const I = new IVFPQ(ds, nlistFor(N)); I.build();
+    const Qs = makeQueries(ds, 30, N);
+    let tb = 0, th = 0, ti = 0;
+    for (const q of Qs) {
+      tb += timeIt(() => bruteTopK(ds, q, 10)).ms;
+      th += timeIt(() => H.search(q, 10, EF)).ms;
+      ti += timeIt(() => I.search(q, 10, NP)).ms;
+    }
+    rows.push({ N, b: tb / Qs.length, h: th / Qs.length, i: ti / Qs.length, mb: ds.F.byteLength, mh: H.bytes(), mi: I.bytes() });
+    await tick();
+  }
+  drawCx(rows);
+  $('st4').textContent = 'Done. Times are per search, averaged over 30 searches at each size.';
+  setBusy(false);
+});
+
+refreshButtons();
+</script>
+</body>
+</html>
